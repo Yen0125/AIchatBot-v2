@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import ChatMarkdown from './ChatMarkdown.vue'
-import { AtSign, Copy, KeyRound, MessageSquare, Plus, Send, Sparkles, Users, X } from '@lucide/vue'
-import { imageModels, maxMessageLength, modelUnavailableCode, type Model, type ModelCatalog, type Provider } from '../shared/chat'
+import { AtSign, Copy, MessageSquare, Plus, Send, Sparkles, Users, X } from '@lucide/vue'
+import { imageModels, maxMessageLength, modelUnavailableCode, providers, type Model, type ModelCatalog, type Provider } from '../shared/chat'
 import { findTeamMentions, teamMentionOptions, type MemberMessage, type Team, type TeamChannel, type TeamSnapshot, type TeamTurn, type TeamWorkspaceData } from '../shared/teams'
 import type { TeamFlowGradeResult, TeamFlowProjects } from '../shared/teamflow'
 import { accountApi, ChatError } from './api'
@@ -10,18 +10,23 @@ import ModelPicker from './ModelPicker.vue'
 import ChatPicture from './ChatPicture.vue'
 import ImageComposer from './ImageComposer.vue'
 import ImageModelPicker from './ImageModelPicker.vue'
+import MoruCompanion from './MoruCompanion.vue'
 import MoruPortrait from './MoruPortrait.vue'
 import TeamAvatar from './TeamAvatar.vue'
 import TeamMessage from './TeamMessage.vue'
 
 const props = defineProps<{
   scope: string
-  apiKeys: Record<Provider, string>
   catalog: ModelCatalog
   provider: Provider
   configuredProviders: Provider[]
 }>()
-const emit = defineEmits<{ settings: [provider: Provider]; refreshModels: []; modelUnavailable: [model: Model] }>()
+const emit = defineEmits<{
+  refreshModels: []
+  modelUnavailable: [model: Model]
+  sendingChange: [sending: boolean]
+  replied: []
+}>()
 
 const teams = ref<Team[]>([])
 const teamSource = defineModel<'local' | 'teamflow'>('teamSource', { required: true })
@@ -76,6 +81,11 @@ const draft = computed({
 })
 const busy = ref<Record<TeamChannel, boolean>>({ ai: false, members: false })
 const sending = computed(() => busy.value.ai || busy.value.members)
+const pendingGenerating = ref(false)
+const teamReplied = ref(false)
+let teamReplyTimer: number | undefined
+const viewerName = computed(() => team.value?.members.find(member => member.id === team.value?.viewerId)?.name ?? null)
+watch(() => busy.value.ai, active => emit('sendingChange', active))
 const channelSending = computed(() => busy.value[channel.value])
 const canSendDraft = computed(() => channel.value === 'members'
   ? Boolean(draft.value.trim())
@@ -549,9 +559,10 @@ async function send() {
   const prompt = draft.value.trim()
   const content = prompt || '請描述這張圖片。'
   const provider = creatingImage ? imageProvider.value : props.provider
-  const key = props.apiKeys[provider]
   if (lane === 'ai' && (creatingImage ? !props.configuredProviders.includes(provider) : !props.configuredProviders.length)) {
-    emit('settings', provider)
+    sendErrors.value.ai = creatingImage
+      ? `目前尚未開放 ${providers[provider].label} 圖片生成服務。`
+      : 'AI 服務尚未就緒，請聯絡管理員設定伺服器金鑰。'
     return
   }
   if (lane === 'ai' && !creatingImage && !props.catalog[props.provider].models.some(item => item.id === model.value)) {
@@ -575,6 +586,7 @@ async function send() {
     mentions: findTeamMentions(content, snapshot.members),
   }
   if (lane === 'ai') {
+    pendingGenerating.value = creatingImage
     pendingTurn.value = { ...sender, question: content, model: modelId, answer: null, status: 'pending' }
     pendingQuestionImage.value = photo ?? ''
     draftImage.value = ''
@@ -588,7 +600,7 @@ async function send() {
   try {
     const result = await teamApi<{ turnError?: string; turnErrorCode?: string }>({ team: teamId.value, action: lane === 'ai' ? 'send' : 'member-message' }, {
       conversationId: target, turnId: retry.id, content, ...(lane === 'ai' ? { model: modelId, image: photo } : {}),
-    }, lane === 'ai' ? key : undefined)
+    })
     delete retries[lane]
     if (lane === 'ai' && result.turnError) {
       if (result.turnErrorCode === modelUnavailableCode) emit('modelUnavailable', modelId)
@@ -596,6 +608,12 @@ async function send() {
         drafts.value.ai ||= prompt
         if (photo) draftImage.value ||= photo
       }
+    }
+    if (lane === 'ai' && !result.turnError) {
+      window.clearTimeout(teamReplyTimer)
+      teamReplied.value = true
+      teamReplyTimer = window.setTimeout(() => { teamReplied.value = false }, 3500)
+      emit('replied')
     }
     sendErrors.value[lane] = result.turnError ?? ''
   } catch (error) {
@@ -613,6 +631,7 @@ async function send() {
   } finally {
     await refreshTeam(-1, true)
     if (conversationId.value === target && team.value) connect()
+    if (lane === 'ai') pendingGenerating.value = false
     busy.value[lane] = false
   }
 }
@@ -697,6 +716,8 @@ onMounted(() => {
 })
 onUnmounted(() => {
   disposed = true
+  window.clearTimeout(teamReplyTimer)
+  emit('sendingChange', false)
   stopSync()
   document.removeEventListener('visibilitychange', syncVisibility)
   window.removeEventListener('offline', syncVisibility)
@@ -829,6 +850,14 @@ onUnmounted(() => {
         </header>
       <template v-if="selectedConversation">
         <div ref="messageArea" class="team-messages">
+          <MoruCompanion v-if="channel === 'ai'" mode="dock"
+            :listening="drafts.ai.trim().length > 0"
+            :thinking="busy.ai && !pendingGenerating"
+            :generating="busy.ai && pendingGenerating"
+            :replied="teamReplied"
+            :has-error="Boolean(sendErrors.ai)"
+            :has-ai-ready="Boolean(configuredProviders.length)"
+            :user-name="viewerName" />
           <div v-if="!historyReady" class="team-history-status">
             <p v-if="refreshing" role="status">正在載入對話…</p>
             <template v-else>
@@ -849,7 +878,8 @@ onUnmounted(() => {
               <ChatPicture :image="turn.questionImage" :preview="pendingTurn?.id === turn.id ? pendingQuestionImage : undefined" alt="上傳的圖片" />
             </TeamMessage>
             <div class="team-reply">
-              <MoruPortrait class="message-avatar" />
+              <MoruPortrait class="message-avatar"
+                :mood="turn.status === 'pending' ? (Object.values(imageModels).some(id => id === turn.model) ? 'generating' : 'thinking') : undefined" />
               <div class="message-body">
                 <div class="message-name">MORU <small>{{ turn.model }}</small></div>
                 <ChatMarkdown v-if="turn.answer" :content="turn.answer" />
@@ -898,9 +928,6 @@ onUnmounted(() => {
                 <button type="button" class="icon-button" aria-label="提及組員" title="提及組員" @click="startMention"><AtSign :size="17" aria-hidden="true" /></button>
                 <ImageComposer v-if="channel === 'ai'" :key="conversationId" v-model:image="draftImage" v-model:generate="generateImage"
                   v-model:processing="readingImage" :disabled="channelSending" @error="sendErrors.ai = $event" />
-                <button v-if="channel === 'ai'" type="button" class="icon-button" aria-label="設定這個模型的 API Key" @click="emit('settings', generateImage ? imageProvider : provider)">
-                  <KeyRound :size="17" aria-hidden="true" />
-                </button>
                 <button class="send-button" type="submit" :aria-label="channel === 'members' ? '送出組員訊息' : '送出團隊訊息'"
                   :disabled="channelSending || !canSendDraft"><Send :size="17" aria-hidden="true" /></button>
               </div>

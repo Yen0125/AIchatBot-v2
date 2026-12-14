@@ -1,11 +1,11 @@
 # MORU AI 聊天工作空間
 
-以 Vue 3、TypeScript 和 Vite 打造的聊天網站。使用者可在頁面設定自己的 OpenAI 或 Google Gemini API Key，並在聊天介面切換模型。前端呼叫同源的 `/api/chat`，Vercel Function 轉送訊息給所選模型的提供者，再將完成的對話寫入 Turso。
+以 Vue 3、TypeScript 和 Vite 打造的互動 AI 聊天網站。後端支援設定伺服器共用金鑰（`GEMINI_API_KEY` 或 `OPENAI_API_KEY`），設定後所有使用者免輸入 API Key 即可直接對話；同時也保留個人金鑰覆蓋設定與模型切換。前端呼叫同源的 `/api/chat`，Vercel Function 轉送訊息給所選模型的提供者，再將完成的對話寫入 Turso。
 
-| API 提供者 | 金鑰來源 |
-| --- | --- |
-| OpenAI | [OpenAI API Keys](https://platform.openai.com/api-keys) |
-| Google Gemini | [Google AI Studio](https://aistudio.google.com/apikey) |
+| API 提供者 | 伺服器共用環境變數 | 個人金鑰來源 |
+| --- | --- | --- |
+| Google Gemini | `GEMINI_API_KEY`（或 `GOOGLE_API_KEY`） | [Google AI Studio](https://aistudio.google.com/apikey) |
+| OpenAI | `OPENAI_API_KEY` | [OpenAI API Keys](https://platform.openai.com/api-keys) |
 
 開啟網站或更新金鑰時，`/api/models` 會使用該金鑰從提供者讀取目前的文字聊天模型。個人聊天和團隊 AI 對話共用這份清單，也可按模型選單旁的重新整理按鈕更新。模型的實際使用仍取決於 API 專案權限和額度。
 
@@ -86,14 +86,16 @@ npm run dev
    ```
 
 2. 將專案來源推送到 Git 儲存庫，由 Vercel 匯入。框架選擇 Vite，使用專案根目錄的 `vercel.json`。 [Vite on Vercel](https://vercel.com/docs/frameworks/frontend/vite)
-3. 在 Vercel 專案的 **Settings → Environment Variables** 為 Production 設定以下兩個變數，然後部署。預覽部署若也需要對話儲存，可加入對應 Preview 環境的憑證。 [Vercel 環境變數文件](https://vercel.com/docs/environment-variables)
+3. 在 Vercel 專案的 **Settings → Environment Variables** 為 Production 設定以下變數，然後部署。設定 `GEMINI_API_KEY` 或 `OPENAI_API_KEY` 後，所有使用者開啟網站即可免填 API Key 直接對話。預覽部署若也需要對話儲存，可加入對應 Preview 環境的憑證。 [Vercel 環境變數文件](https://vercel.com/docs/environment-variables)
 
    | 變數 | 值 |
    | --- | --- |
    | `TURSO_DATABASE_URL` | Turso 提供的 `libsql://…turso.io` 或 `https://…turso.io` 網址 |
    | `TURSO_AUTH_TOKEN` | 具備該資料庫讀寫權限的權杖 |
+   | `GEMINI_API_KEY` | （選填，推薦）伺服器共用的 Google Gemini API Key，設定後免填金鑰即可對話（亦支援 `GOOGLE_API_KEY` / `GOOGLE_GENERATIVE_AI_API_KEY`） |
+   | `OPENAI_API_KEY` | （選填）伺服器共用的 OpenAI API Key，設定後免填金鑰即可對話 |
 
-4. 開啟部署網址，選擇 OpenAI 或 Google Gemini，輸入對應金鑰並送出訊息。重新整理後，從側欄開啟剛才的對話，確認訊息已寫入 Turso。資料表會在首次使用時自動建立。
+4. 開啟部署網址，若已設定伺服器共用金鑰，上方狀態會顯示「內建 AI 已就緒」，可直接送出訊息（也仍可在設定中輸入個人金鑰覆蓋）。重新整理後，從側欄開啟剛才的對話，確認訊息已寫入 Turso。資料表會在首次使用時自動建立。
 
 ## 啟用 Google 登入
 
@@ -103,13 +105,13 @@ npm run dev
 
    | 變數 | 值 |
    | --- | --- |
-   | `APP_URL` | 正式網站的網址，例如 `https://你的網域.vercel.app` |
-   | `GOOGLE_CLIENT_ID` | Google 的 OAuth Client ID |
-   | `GOOGLE_CLIENT_SECRET` | 同一個 OAuth 用戶端的 Client Secret，僅供後端使用 |
+   | `APP_URL` | 正式網站的網址，例如 `https://你的網域.vercel.app`（在 Vercel 上若未填會自動比對部署網址，本機自動比對 `localhost`） |
+   | `GOOGLE_CLIENT_ID` | Google 的 OAuth Client ID（亦相容 `GOOGLE_OAUTH_CLIENT_ID`） |
+   | `GOOGLE_CLIENT_SECRET` | 同一個 OAuth 用戶端的 Client Secret，僅供後端使用（亦相容 `GOOGLE_OAUTH_CLIENT_SECRET`） |
 
-4. 點側欄的「使用 Google 登入」，登入後發一則訊息。登出並登入另一個帳號，應只看到該帳號的紀錄。相同帳號在另一台裝置登入後，可以開啟原本的對話。
+4. 點右上角或側欄的「使用 Google 登入」，登入後發一則訊息。登出並登入另一個帳號，應只看到該帳號的紀錄。相同帳號在另一台裝置登入後，可以開啟原本的對話。
 
-本機測試可建立獨立的 OAuth 用戶端，將 `http://localhost:5173/api/auth/callback` 加入允許的回呼網址，並在 `.env.local` 填入上表的兩個 Google 憑證及 `APP_URL=http://localhost:5173`。若使用 SQLite，本機環境可省略兩個 Turso 變數。實際開啟的網址和連接埠須與 `APP_URL` 一致。
+本機測試可建立獨立的 OAuth 用戶端，將 `http://localhost:5173/api/auth/callback` 加入允許的回呼網址，並在 `.env.local` 填入上表的兩個 Google 憑證（`APP_URL` 可填 `http://localhost:5173` 或省略以自動對應本機網址與連接埠）。若使用 SQLite，本機環境可省略兩個 Turso 變數。
 
 ## 啟用 ChatGPT 帳號登入
 

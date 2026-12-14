@@ -12,6 +12,22 @@ export function keyVaultEnabled() {
   return Boolean(vaultKey())
 }
 
+export function serverProviderKey(provider: Provider) {
+  const value = provider === 'openai'
+    ? process.env.OPENAI_API_KEY?.trim() ?? ''
+    : (
+        process.env.GEMINI_API_KEY?.trim()
+        || process.env.GOOGLE_API_KEY?.trim()
+        || process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim()
+        || ''
+      )
+  return value && isProviderKey(provider, value) ? value : undefined
+}
+
+export function serverProviders(): Provider[] {
+  return (['openai', 'gemini'] as const).filter(provider => Boolean(serverProviderKey(provider)))
+}
+
 export function providersQuery(owner: string) {
   return { sql: 'SELECT provider FROM account_keys WHERE owner = ?', args: [owner] }
 }
@@ -66,5 +82,9 @@ export async function resolveProviderKey(request: Request, db: Client, owner: st
       }
     }
   }
-  throw new HttpError(400, '請先設定所選模型的 API Key。')
+
+  const shared = serverProviderKey(provider)
+  if (shared) return shared
+
+  throw new HttpError(400, 'AI 服務尚未設定預設金鑰，請管理員在伺服器環境變數設定 GEMINI_API_KEY 或 OPENAI_API_KEY。')
 }

@@ -5,9 +5,9 @@ import type { TeamFlowLinkState } from '../shared/teamflow'
 import { accountApi, ChatError } from './api'
 import type { Preferences } from './preferences'
 
-const props = defineProps<{ scope?: string; apiKeysDisabled?: boolean }>()
+const props = defineProps<{ scope?: string }>()
 const preferences = defineModel<Preferences>({ required: true })
-const emit = defineEmits<{ apiKeys: []; unlinked: [] }>()
+const emit = defineEmits<{ unlinked: [] }>()
 const dialog = ref<HTMLDialogElement>()
 const linkState = ref<TeamFlowLinkState>()
 const loading = ref(false)
@@ -61,11 +61,6 @@ async function unlink() {
   }
 }
 
-function openKeys() {
-  dialog.value?.close()
-  emit('apiKeys')
-}
-
 defineExpose({ open })
 </script>
 
@@ -95,7 +90,6 @@ defineExpose({ open })
           </select>
         </label>
         <label class="general-settings-checkbox"><input v-model="preferences.collapseSidebar" type="checkbox" /> 登入後預設收合側欄</label>
-        <button type="button" class="plain-button" :disabled="unlinking || apiKeysDisabled" @click="openKeys">API Key 設定</button>
       </section>
       <section class="general-settings-section" aria-labelledby="teamflow-settings-title">
         <h3 id="teamflow-settings-title">TeamFlow 帳號</h3>

@@ -4,7 +4,7 @@ import { accountApi, ChatError } from './api'
 
 const providerIds = ['openai', 'gemini'] as const
 
-export function useModelCatalog(session: Ref<ChatSession | undefined>, apiKeys: Ref<Record<Provider, string>>, selected: Ref<Model>) {
+export function useModelCatalog(session: Ref<ChatSession | undefined>, selected: Ref<Model>) {
   const catalog = ref<ModelCatalog>({
     openai: { models: [], loading: false, error: '' },
     gemini: { models: [], loading: false, error: '' },
@@ -32,21 +32,22 @@ export function useModelCatalog(session: Ref<ChatSession | undefined>, apiKeys: 
     requests[provider] = request
     const entry = catalog.value[provider]
     const scope = session.value?.scope
-    const key = apiKeys.value[provider]
+    const hasConfiguredKey = Boolean(session.value?.serverKeys?.includes(provider))
     if (invalidate) entry.models = []
     entry.error = ''
-    entry.loading = Boolean(scope && (key || session.value?.savedKeys.includes(provider)))
+    entry.loading = Boolean(scope && hasConfiguredKey)
     if (!scope || !entry.loading) return
     try {
       const result = await accountApi<{ models: ModelOption[] }>(`/api/models?provider=${provider}`, scope, {
         signal: request.signal,
-        headers: key ? { Authorization: `Bearer ${key}` } : undefined,
       })
       if (request.signal.aborted) return
       entry.models = provider === 'gemini'
         ? result.models.filter(model => !unavailableGeminiModels.has(model.id))
         : result.models
-      if (!entry.models.length) entry.error = `這把 API Key 尚無可用的 ${providers[provider].label} 文字聊天模型。`
+      if (!entry.models.length) {
+        entry.error = `目前尚無可用的 ${providers[provider].label} 文字聊天模型。`
+      }
     } catch (cause) {
       if (request.signal.aborted) return
       if (cause instanceof ChatError && [400, 401, 403].includes(cause.status)) entry.models = []
@@ -59,8 +60,7 @@ export function useModelCatalog(session: Ref<ChatSession | undefined>, apiKeys: 
   for (const provider of providerIds) {
     watch([
       () => session.value?.scope,
-      () => session.value?.savedKeys.includes(provider),
-      () => apiKeys.value[provider],
+      () => session.value?.serverKeys?.includes(provider),
       () => revision.value[provider],
     ], () => { void refresh(provider, true) })
   }

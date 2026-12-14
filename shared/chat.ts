@@ -37,7 +37,7 @@ export const modelUnavailableCode = 'MODEL_UNAVAILABLE'
 export function isGeminiTextModel(id: string) {
   // Exclude aliases that Google now routes to newer models under different names.
   if (id === 'gemini-3.5-flash' || id === 'gemini-3.7-flash') return false
-  return /^gemini-(?:[3-9]|[1-9]\d+)(?:\.\d+)?-(?:pro|flash(?:-lite)?|hydrogen|neon|carbon|argon)$/.test(id)
+  return /^gemini-(?:2\.(?:0|5)|(?:[3-9]|[1-9]\d+)(?:\.\d+)?)-(?:pro|flash(?:-lite)?|hydrogen|neon|carbon|argon)(?:-preview(?:-\d{2}-\d{2,4})?)?$/.test(id)
 }
 
 export function isProviderKey(provider: Provider, key: string) {
@@ -79,6 +79,7 @@ export interface ChatSession {
   chatGPTEnabled: boolean
   scope: string
   savedKeys: Provider[]
+  serverKeys: Provider[]
   keyVaultEnabled: boolean
 }
 

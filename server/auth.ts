@@ -3,8 +3,9 @@ import type { Client } from '@libsql/client'
 import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { cloudDatabase } from './database.js'
 import {
-  cookieNames, createToken, digest, isForeignRequest, issueAccountSession, readAccountCookie, readCookie,
-  sessionScope, setCookie, siteRedirectUri, tokenPattern,
+  cookieNames, createToken, digest, isForeignRequest, isTopLevelNavigation, issueAccountSession,
+  issueAccountSessionWithToken, readAccountCookie, readCookie, resolveGoogleRedirectUri, sessionScope,
+  setCookie, tokenPattern,
 } from './session.js'
 
 const callbackPath = '/api/auth/callback'
@@ -13,9 +14,9 @@ const issuers = ['https://accounts.google.com', 'accounts.google.com']
 const googleKeys = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'), { timeoutDuration: 8000 })
 
 function googleConfig(request: Request) {
-  const clientId = process.env.GOOGLE_CLIENT_ID?.trim()
-  const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim()
-  const redirectUri = siteRedirectUri(request, callbackPath)
+  const clientId = process.env.GOOGLE_CLIENT_ID?.trim() || process.env.GOOGLE_OAUTH_CLIENT_ID?.trim()
+  const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim() || process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim()
+  const redirectUri = resolveGoogleRedirectUri(request, callbackPath)
   if (clientId && clientSecret && redirectUri) return { clientId, clientSecret, redirectUri }
 }
 
@@ -61,9 +62,9 @@ async function claimEmbedSignIn(request: Request, headers: Headers, getDatabase:
   const account = result.rows[0]
   if (!account) return Response.json({ status: 'pending' }, { headers })
   if (typeof account.owner !== 'string' || typeof account.name !== 'string') return Response.json({ status: 'failed' }, { headers })
-  const scope = await issueAccountSession(db, request, headers, account.owner, account.name,
+  const { scope, token } = await issueAccountSessionWithToken(db, request, headers, account.owner, account.name,
     typeof account.email === 'string' ? account.email : null, true)
-  return Response.json({ status: 'signed-in', scope }, { headers })
+  return Response.json({ status: 'signed-in', scope, embedToken: token }, { headers })
 }
 
 export async function handleAuth(request: Request, getDatabase = cloudDatabase): Promise<Response> {
@@ -81,17 +82,22 @@ export async function handleAuth(request: Request, getDatabase = cloudDatabase):
     if (url.pathname === '/api/auth/logout') {
       if (request.method !== 'POST') return new Response(null, { status: 405, headers })
       if (isForeignRequest(request)) return new Response(null, { status: 403, headers })
-      const { token: accountToken, name: accountCookie, partitioned } = readAccountCookie(request)
+      const { token: accountToken, name: accountCookie, partitioned, fromHeader } = readAccountCookie(request)
+      const wantsJson = request.headers.get('accept')?.includes('application/json') ?? false
       if (tokenPattern.test(accountToken)) {
-        const scope = (await request.formData()).get('scope')
-        if (scope !== sessionScope(accountToken)) return redirect(headers, '/?auth=changed')
+        const headerScope = request.headers.get('x-lumina-session')
+        const scope = headerScope ?? (await request.formData().catch(() => null))?.get('scope')
+        if (scope !== sessionScope(accountToken)) {
+          return wantsJson ? Response.json({ error: '登入狀態已變更。' }, { status: 409, headers }) : redirect(headers, '/?auth=changed')
+        }
         const db = await getDatabase()
         await db.execute({ sql: 'DELETE FROM auth_sessions WHERE token_hash = ?', args: [digest(accountToken)] })
       }
-      setCookie(request, headers, accountCookie, '', 0, partitioned ? 'None' : 'Lax', partitioned)
+      if (!fromHeader) setCookie(request, headers, accountCookie, '', 0, partitioned ? 'None' : 'Lax', partitioned)
+      if (fromHeader || accountCookie !== names.account) setCookie(request, headers, names.account, '', 0)
       setCookie(request, headers, names.login, '', 0)
       if (readCookie(request, names.openai)) setCookie(request, headers, names.openai, '', 0)
-      return redirect(headers, '/')
+      return wantsJson ? new Response(null, { status: 204, headers }) : redirect(headers, '/')
     }
 
     if (request.method === 'POST' && url.pathname === '/api/auth/google') return await claimEmbedSignIn(request, headers, getDatabase)
@@ -100,7 +106,7 @@ export async function handleAuth(request: Request, getDatabase = cloudDatabase):
     if (!config) return redirect(headers, '/?auth=unavailable')
 
     if (url.pathname === '/api/auth/google') {
-      if (isForeignRequest(request)) return new Response(null, { status: 403, headers })
+      if (isForeignRequest(request) && !isTopLevelNavigation(request)) return new Response(null, { status: 403, headers })
       const state = createToken()
       const nonce = createToken()
       const verifier = createToken()
@@ -152,7 +158,7 @@ export async function handleAuth(request: Request, getDatabase = cloudDatabase):
     if (typeof idToken !== 'string') return failedSignIn()
 
     const { payload } = await jwtVerify(idToken, googleKeys, {
-      issuer: issuers, audience: config.clientId, algorithms: ['RS256'],
+      issuer: issuers, audience: config.clientId, algorithms: ['RS256'], clockTolerance: 30,
       requiredClaims: ['sub', 'exp', 'iat', 'nonce'], maxTokenAge: '10 minutes',
     })
     if (payload.nonce !== nonce || (payload.azp !== undefined && payload.azp !== config.clientId) ||
@@ -161,15 +167,20 @@ export async function handleAuth(request: Request, getDatabase = cloudDatabase):
     const owner = `google:${digest(payload.sub)}`
     const email = payload.email_verified === true && typeof payload.email === 'string' ? payload.email.slice(0, 254) : null
     const name = (typeof payload.name === 'string' && payload.name.trim().slice(0, 100)) || email || 'Google 使用者'
+    const db = await getDatabase()
     if (verifiedEmbed) {
-      await storeEmbedSignIn(await getDatabase(), verifiedEmbed, owner, name, email)
+      await storeEmbedSignIn(db, verifiedEmbed, owner, name, email)
+      await issueAccountSession(db, request, headers, owner, name, email, false)
       return finishPopup(headers, true)
     }
-    await issueAccountSession(await getDatabase(), request, headers, owner, name, email)
+    await issueAccountSession(db, request, headers, owner, name, email)
     return redirect(headers, '/')
   } catch (error) {
     console.error('Account request failed', error instanceof Error ? error.name : 'UnknownError')
     if (request.method === 'POST' && url.pathname === '/api/auth/google') return new Response(null, { status: 503, headers })
+    if (url.pathname === '/api/auth/logout' && request.headers.get('accept')?.includes('application/json')) {
+      return Response.json({ error: '目前無法登出，請稍後再試。' }, { status: 503, headers })
+    }
     return failedSignIn(url.pathname === '/api/auth/logout' ? '/?auth=logout-failed' : '/?auth=failed')
   }
 }

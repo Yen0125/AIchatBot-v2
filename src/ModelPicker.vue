@@ -29,7 +29,7 @@ const groups = computed(() => {
   })
 })
 const hasMore = computed(() => groups.value.some(group => group.models.length > group.recommended.length))
-const placeholder = computed(() => loading.value ? '正在讀取模型…' : hasModels.value ? '選擇模型' : props.hasKey ? '無可用模型' : '請先設定 API Key')
+const placeholder = computed(() => loading.value ? '正在讀取模型…' : hasModels.value ? '選擇模型' : props.hasKey ? '無可用模型' : 'AI 服務未就緒')
 
 function close(restoreFocus = false) {
   open.value = false

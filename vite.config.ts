@@ -112,12 +112,15 @@ function localChat(): Plugin {
 }
 
 export default defineConfig(({ mode }) => {
-  const keys = ['TURSO_DATABASE_URL', 'TURSO_AUTH_TOKEN', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET',
+  const keys = ['TURSO_DATABASE_URL', 'TURSO_AUTH_TOKEN',
+    'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY', 'OPENAI_API_KEY',
+    'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET',
+    'GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET', 'GOOGLE_OAUTH_REDIRECT_URI',
     'OPENAI_CLIENT_ID', 'OPENAI_CLIENT_SECRET', 'APP_URL', 'API_KEY_ENCRYPTION_KEY',
     'TEAMFLOW_BASE_URL', 'TEAMFLOW_MORU_SECRET', 'MORU_TEAMFLOW_SECRET']
   const env = loadEnv(mode, process.cwd(), keys)
   for (const key of keys) {
-    process.env[key] ??= env[key] ?? ''
+    if (!process.env[key] && env[key]) process.env[key] = env[key]
   }
   return { plugins: [vue(), localChat()] }
 })

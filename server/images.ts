@@ -13,12 +13,13 @@ export interface Raster {
 
 function decodeImage(data: unknown, mimeType: unknown, output = false): Raster {
   const limit = output ? 3 * 1024 * 1024 : maxUploadImageBytes
-  if (typeof data !== 'string' || data.length > Math.ceil(limit / 3) * 4) {
+  const normalized = typeof data === 'string' ? (output ? data.replace(/\s+/g, '') : data) : ''
+  if (!normalized || normalized.length > Math.ceil(limit / 3) * 4) {
     throw new HttpError(output ? 502 : 413, output ? '生成的圖片太大，請重試。' : '圖片大小上限為 2 MB。')
   }
-  const bytes = Buffer.from(data, 'base64')
+  const bytes = Buffer.from(normalized, 'base64')
   if (bytes.length > limit) throw new HttpError(output ? 502 : 413, '圖片大小超過上限。')
-  const valid = bytes.length >= 12 && bytes.toString('base64') === data && (
+  const valid = bytes.length >= 12 && bytes.toString('base64') === normalized && (
     (mimeType === 'image/png' && bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') ||
     (mimeType === 'image/jpeg' && bytes.subarray(0, 3).toString('hex') === 'ffd8ff') ||
     (mimeType === 'image/webp' && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP')
@@ -59,7 +60,7 @@ function imageRequestError(response: Response, provider: Provider, error?: Upstr
     || details.some(detail => detail?.reason === 'BILLING_DISABLED' || detail?.reason === 'BILLING_NOT_ACTIVE')
   if (billingError) return new HttpError(response.status, `${label} 的 API 餘額或計費上限不足，請查看專案的用量和計費設定。`)
   if (response.status === 401 || details.some(detail => detail?.reason === 'API_KEY_INVALID')) {
-    return new HttpError(401, `${label} 的 API Key 無效，請更新金鑰。`)
+    return new HttpError(401, `${label} 的服務金鑰無效，請聯絡管理員檢查設定。`)
   }
   if (response.status === 429) {
     if (violations.some(item => item?.quotaValue === 0 || item?.quotaValue === '0') || /\blimit\s*:\s*0(?![\d.])/i.test(text)) {

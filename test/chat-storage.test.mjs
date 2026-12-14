@@ -132,4 +132,73 @@ test('upgrade, page, append and retry an existing conversation', async t => {
   const firstPage = await (await chat('id=' + newId + '&view=page')).json()
   assert.equal(firstPage.before, null)
   assert.deepEqual(firstPage.messages, first.messages)
+
+  // Verify shared server-side AI keys allow chatting without an Authorization header.
+  const previousOpenAIKey = process.env.OPENAI_API_KEY
+  const previousGeminiKey = process.env.GEMINI_API_KEY
+  process.env.OPENAI_API_KEY = 'sk-server-shared-key'
+  process.env.GEMINI_API_KEY = 'AIzaSyServerSharedKey123456'
+  t.after(() => {
+    if (previousOpenAIKey === undefined) delete process.env.OPENAI_API_KEY
+    else process.env.OPENAI_API_KEY = previousOpenAIKey
+    if (previousGeminiKey === undefined) delete process.env.GEMINI_API_KEY
+    else process.env.GEMINI_API_KEY = previousGeminiKey
+  })
+  const noKeyHeaders = { Cookie: auth.Cookie, 'X-Lumina-Session': auth['X-Lumina-Session'], 'Content-Type': 'application/json' }
+  const sharedSession = await (await chat('view=session', undefined, noKeyHeaders)).json()
+  assert.deepEqual(sharedSession.session.serverKeys, ['openai', 'gemini'])
+  const sharedChatId = randomUUID()
+  const sharedTurn = await (await chat('id=' + sharedChatId + '&view=turn', {
+    content: 'hi without personal key', model: 'gpt-4o', isNew: true, turnId: randomUUID(),
+  }, noKeyHeaders)).json()
+  assert.equal(sharedTurn.messages.length, 2)
+  assert.equal(sharedTurn.messages[1].content, 'new reply')
+})
+
+test('Google OAuth config aliases, redirect fallback, and embedded token logout', async t => {
+  const db = createClient({ url: 'file::memory:' })
+  const vite = await createServer({
+    configFile: false, optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false, hmr: false },
+  })
+  t.after(async () => { await vite.close(); db.close() })
+  const { initializeDatabase } = await vite.ssrLoadModule('/server/database.ts')
+  await initializeDatabase(db)
+  const { googleSignInEnabled, handleAuth } = await vite.ssrLoadModule('/server/auth.ts')
+  const { issueAccountSessionWithToken } = await vite.ssrLoadModule('/server/session.ts')
+
+  const envKeys = ['APP_URL', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET', 'VERCEL_PROJECT_PRODUCTION_URL']
+  const saved = Object.fromEntries(envKeys.map(key => [key, process.env[key]]))
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+  for (const key of envKeys) delete process.env[key]
+  process.env.GOOGLE_OAUTH_CLIENT_ID = 'client-id-fixture'
+  process.env.GOOGLE_OAUTH_CLIENT_SECRET = 'client-secret-fixture'
+
+  assert.equal(googleSignInEnabled(new Request('http://localhost:5175/api/chat')), true)
+  const authStart = await handleAuth(new Request('http://localhost:5175/api/auth/google'), async () => db)
+  assert.equal(authStart.status, 303)
+  const googleAuthUrl = new URL(authStart.headers.get('location'))
+  assert.equal(googleAuthUrl.searchParams.get('client_id'), 'client-id-fixture')
+  assert.equal(googleAuthUrl.searchParams.get('redirect_uri'), 'http://localhost:5175/api/auth/callback')
+
+  process.env.VERCEL_PROJECT_PRODUCTION_URL = 'https://moru-demo.vercel.app/'
+  assert.equal(googleSignInEnabled(new Request('https://moru-demo.vercel.app/api/chat')), true)
+
+  const headers = new Headers()
+  const { scope, token } = await issueAccountSessionWithToken(db, new Request('https://moru-demo.vercel.app'), headers, 'google:abc', 'Tester', 'tester@example.com', true)
+  const logout = await handleAuth(new Request('https://moru-demo.vercel.app/api/auth/logout', {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'X-Lumina-Embed': '1',
+      'X-Lumina-Embed-Token': token,
+      'X-Lumina-Session': scope,
+    },
+  }), async () => db)
+  assert.equal(logout.status, 204)
 })

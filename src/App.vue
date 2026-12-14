@@ -2,19 +2,20 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import ChatMarkdown from './ChatMarkdown.vue'
 import {
-  BookOpen, Check, ChevronDown, CircleAlert, Code2, Copy, Eye, EyeOff, KeyRound, Lightbulb,
-  LoaderCircle, LockKeyhole, LogOut, Menu, MessageSquare, Moon, PanelLeftClose, PanelLeftOpen, PenLine, Plus, Send, Settings,
+  BookOpen, Check, CircleAlert, Code2, Copy, Lightbulb,
+  LoaderCircle, LogOut, Menu, MessageSquare, Moon, PanelLeftClose, PanelLeftOpen, PenLine, Plus, Send, Settings,
   Sun, Trash2, UserRound, Users, X,
 } from '@lucide/vue'
-import { imageModels, isProviderKey, maxMessageLength, modelUnavailableCode, providerForModel, providers, type ChatPage, type ChatTurn, type ChatHistory, type ChatSession, type Conversation, type Model, type Provider } from '../shared/chat'
-import { accountApi, chatApi, ChatError, requestJson } from './api'
+import { imageModels, maxMessageLength, modelUnavailableCode, providerForModel, providers, type ChatPage, type ChatTurn, type ChatHistory, type ChatSession, type Conversation, type Model, type Provider } from '../shared/chat'
+import { accountApi, chatApi, ChatError, clearEmbedTokens, getEmbedAccountToken, requestJson, setEmbedAccountToken } from './api'
 import type { ConversationListPage } from '../shared/chat'
 import { useModelCatalog } from './model-catalog'
 import ModelPicker from './ModelPicker.vue'
 import ChatPicture from './ChatPicture.vue'
 import ImageComposer from './ImageComposer.vue'
 import ImageModelPicker from './ImageModelPicker.vue'
-import MoruPortrait from './MoruPortrait.vue'
+import MoruCompanion from './MoruCompanion.vue'
+import MoruPortrait, { type MoruMood } from './MoruPortrait.vue'
 import TeamWorkspace from './TeamWorkspace.vue'
 import GeneralSettings from './GeneralSettings.vue'
 import { loadPreferences, savePreferences } from './preferences'
@@ -57,9 +58,8 @@ const googleEmbedAttempt = ref<{ secret: string; url: string }>()
 const current = ref<ChatPage | null>(null)
 const olderLoading = ref(false)
 const selectedModel = ref<Model>('')
-const apiKeys = ref<Record<Provider, string>>({ openai: '', gemini: '' })
-const { catalog, preferredProvider, reconcile, refreshModels, selectProvider, removeUnavailableGeminiModel } = useModelCatalog(session, apiKeys, selectedModel)
-const savedKeys = computed(() => session.value?.savedKeys ?? [])
+const { catalog, preferredProvider, reconcile, refreshModels, removeUnavailableGeminiModel } = useModelCatalog(session, selectedModel)
+const serverKeys = computed(() => session.value?.serverKeys ?? [])
 const activeProvider = computed(() => {
   if (selectedModel.value) return providerForModel(selectedModel.value)
   const preferred = preferredProvider.value
@@ -68,16 +68,18 @@ const activeProvider = computed(() => {
 const hasActiveKey = computed(() => hasKey(activeProvider.value))
 const configuredProviders = computed(() => (['openai', 'gemini'] as const).filter(hasKey))
 const hasAnyKey = computed(() => configuredProviders.value.length > 0)
-const canSaveKey = computed(() => Boolean(session.value?.account && session.value.keyVaultEnabled))
-const savingKey = ref(false)
+const loggingOut = ref(false)
+const brandPetted = ref(false)
+const teamSending = ref(false)
+const justReplied = ref(false)
+const companionReaction = ref<MoruMood | null>(null)
+const companionPhrase = ref('')
+let brandPetTimer: number | undefined
+let replyMoodTimer: number | undefined
+let reactionTimer: number | undefined
 const preferences = ref(loadPreferences())
 const teamMode = ref(preferences.value.startInTeams)
 const teamSource = ref(preferences.value.teamSource)
-const settingsProvider = ref<Provider>('openai')
-const settingsProviderInfo = computed(() => providers[settingsProvider.value])
-const keyInput = ref('')
-const visibleKey = ref(false)
-const settingsError = ref('')
 const draft = ref('')
 const draftImage = ref('')
 const generateImage = ref(false)
@@ -99,7 +101,6 @@ const composer = ref<HTMLTextAreaElement>()
 const scrollArea = ref<HTMLElement>()
 const sidebarToggle = ref<HTMLButtonElement>()
 const sidebarDismiss = ref<HTMLButtonElement>()
-const settings = ref<HTMLDialogElement>()
 const generalSettings = ref<InstanceType<typeof GeneralSettings>>()
 const deleteDialog = ref<HTMLDialogElement>()
 const deleteTarget = ref<Conversation>()
@@ -107,10 +108,57 @@ const deleting = ref(false)
 const deleteError = ref('')
 let selection = 0
 let checkingSession = false
-let keySettingsVersion = 0
+let disposed = false
+let stopEmbedPoll: (() => void) | undefined
 let retry: { id: string; turnId: string; content: string; isNew: boolean; model: Model; image?: string } | undefined
 
 const isWelcome = computed(() => !current.value && !pendingMessage.value && !pageLoading.value)
+const liveMood = computed<MoruMood>(() => {
+  if (sending.value && pendingGeneration.value) return 'generating'
+  if (sending.value || teamSending.value) return 'thinking'
+  if (error.value) return 'error'
+  if (justReplied.value) return 'happy'
+  if (companionReaction.value) return companionReaction.value
+  if (draft.value.trim().length > 0) return 'listening'
+  return 'idle'
+})
+
+function notifyParentMood(mood: MoruMood, phrase = '') {
+  if (!embedded) return
+  try {
+    window.parent.postMessage({ type: 'moru:state', state: mood, ...(phrase ? { phrase } : {}) }, '*')
+  } catch {
+    // Ignore cross-frame messaging restrictions.
+  }
+}
+
+watch(liveMood, mood => {
+  notifyParentMood(mood, mood === companionReaction.value ? companionPhrase.value : '')
+}, { immediate: true })
+
+function onCompanionReact(mood: MoruMood, phrase: string) {
+  window.clearTimeout(reactionTimer)
+  companionReaction.value = mood
+  companionPhrase.value = phrase
+  notifyParentMood(mood, phrase)
+  reactionTimer = window.setTimeout(() => {
+    companionReaction.value = null
+    companionPhrase.value = ''
+  }, 2400)
+}
+
+function petBrandMoru() {
+  window.clearTimeout(brandPetTimer)
+  brandPetted.value = true
+  notifyParentMood('petted', '嘿嘿～有我在喔！')
+  brandPetTimer = window.setTimeout(() => { brandPetted.value = false }, 1200)
+}
+
+function celebrateReply() {
+  window.clearTimeout(replyMoodTimer)
+  justReplied.value = true
+  replyMoodTimer = window.setTimeout(() => { justReplied.value = false }, 3500)
+}
 
 async function loadHistory() {
   listLoading.value = true
@@ -154,11 +202,10 @@ async function loadMoreHistory() {
 async function checkSession() {
   if (!session.value || checkingSession || googleAuthorizing.value || (embedded && !session.value.account)) return
   checkingSession = true
-  const version = keySettingsVersion
   try {
     const history = await chatApi<Pick<ChatHistory, 'session'>>(undefined, undefined, { view: 'session' })
     if (session.value.scope !== history.session.scope) window.location.reload()
-    else if (!savingKey.value && version === keySettingsVersion) session.value = history.session
+    else session.value = history.session
   } catch {
     // An offline tab can keep its current view. Its next write still checks the session on the server.
   } finally {
@@ -200,31 +247,85 @@ async function signInFromEmbed(event: MouseEvent) {
 
 async function waitForGoogleEmbedSignIn(secret: string) {
   authNotice.value = '請在授權分頁完成 Google 登入，再回到聊天視窗。'
+  let wakePoll: (() => void) | undefined
+  const onReturn = () => {
+    if (!document.hidden) wakePoll?.()
+  }
+  window.addEventListener('focus', onReturn)
+  document.addEventListener('visibilitychange', onReturn)
   try {
     const deadline = Date.now() + 5 * 60_000
-    while (Date.now() < deadline) {
-      await new Promise(resolve => window.setTimeout(resolve, 2500))
-      const result = await requestJson<{ status: 'pending' | 'failed' | 'signed-in'; scope?: string }>('/api/auth/google', {
+    while (!disposed && Date.now() < deadline) {
+      await new Promise<void>(resolve => {
+        const timer = window.setTimeout(() => {
+          wakePoll = undefined
+          stopEmbedPoll = undefined
+          resolve()
+        }, 1800)
+        wakePoll = () => {
+          window.clearTimeout(timer)
+          wakePoll = undefined
+          stopEmbedPoll = undefined
+          resolve()
+        }
+        stopEmbedPoll = wakePoll
+      })
+      if (disposed) return
+      const result = await requestJson<{ status: 'pending' | 'failed' | 'signed-in'; scope?: string; embedToken?: string }>('/api/auth/google', {
         method: 'POST',
         headers: { 'X-Lumina-Handoff': secret },
         signal: AbortSignal.timeout(10_000),
       })
+      if (disposed) return
       if (result.status === 'pending') continue
       if (result.status === 'failed') {
         authNotice.value = 'Google 授權未完成，請重試。'
         return
       }
-      const history = await chatApi<Pick<ChatHistory, 'session'>>(undefined, undefined, { view: 'session' })
+      setEmbedAccountToken('')
+      let history = await chatApi<Pick<ChatHistory, 'session'>>(undefined, undefined, { view: 'session' })
       if (history.session.account && history.session.scope === result.scope) {
         window.location.reload()
         return
       }
-      authNotice.value = 'Google 授權已完成，但瀏覽器封鎖了內嵌登入 Cookie。'
+      if (result.embedToken) {
+        setEmbedAccountToken(result.embedToken)
+        history = await chatApi<Pick<ChatHistory, 'session'>>(undefined, undefined, { view: 'session' })
+        if (history.session.account && history.session.scope === result.scope) {
+          window.location.reload()
+          return
+        }
+        setEmbedAccountToken('')
+      }
+      authNotice.value = 'Google 授權已完成，但瀏覽器封鎖了內嵌登入，請點右上角在新分頁開啟 MORU。'
       return
     }
     authNotice.value = 'Google 授權等待逾時，請重試。'
   } catch {
     authNotice.value = '暫時無法完成內嵌 Google 登入，請重試。'
+  } finally {
+    stopEmbedPoll = undefined
+    window.removeEventListener('focus', onReturn)
+    document.removeEventListener('visibilitychange', onReturn)
+  }
+}
+
+async function handleLogout(event: Event) {
+  if (!embedded || !getEmbedAccountToken() || !session.value) return
+  event.preventDefault()
+  if (loggingOut.value) return
+  loggingOut.value = true
+  try {
+    await requestJson('/api/auth/logout', {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'X-Lumina-Session': session.value.scope },
+    })
+  } catch {
+    // Still clear local embed token so the user can return to guest mode cleanly.
+  } finally {
+    clearEmbedTokens()
+    loggingOut.value = false
+    window.location.reload()
   }
 }
 
@@ -234,7 +335,10 @@ async function scopedChatApi<T>(id: string, init?: RequestInit, query?: Record<s
   try {
     return await chatApi<T>(id, { ...init, headers }, query)
   } catch (cause) {
-    if (cause instanceof ChatError && cause.code === 'SESSION_CHANGED') window.location.reload()
+    if (cause instanceof ChatError && cause.code === 'SESSION_CHANGED') {
+      clearEmbedTokens()
+      window.location.reload()
+    }
     throw cause
   }
 }
@@ -258,7 +362,7 @@ function hideSidebar() {
 }
 
 function newChat() {
-  if (sending.value) return
+  if (sending.value || teamSending.value) return
   teamMode.value = false
   selection++
   pageLoading.value = false
@@ -273,7 +377,7 @@ function newChat() {
 }
 
 async function openChat(item: Conversation) {
-  if (sending.value) return
+  if (sending.value || teamSending.value) return
   teamMode.value = false
   sidebarOpen.value = false
   if (current.value?.id === item.id && !pageLoading.value) return
@@ -325,81 +429,13 @@ function showTeams() {
 }
 
 function hasKey(provider: Provider) {
-  return Boolean(apiKeys.value[provider] || savedKeys.value.includes(provider))
-}
-
-function openSettings(provider = activeProvider.value) {
-  settingsProvider.value = provider
-  loadKeyField()
-  sidebarOpen.value = false
-  settings.value?.showModal()
+  return serverKeys.value.includes(provider)
 }
 
 function teamFlowUnlinked() {
   if (teamSource.value !== 'teamflow') return
   teamMode.value = false
   teamSource.value = 'local'
-}
-
-function loadKeyField() {
-  keyInput.value = apiKeys.value[settingsProvider.value]
-  visibleKey.value = false
-  settingsError.value = ''
-}
-
-async function saveKey() {
-  if (savingKey.value) return
-  const provider = settingsProvider.value
-  const key = keyInput.value.trim()
-  if (!isProviderKey(provider, key)) {
-    settingsError.value = settingsProviderInfo.value.keyFormatError
-    return
-  }
-  if (canSaveKey.value && session.value) {
-    savingKey.value = true
-    try {
-      const result = await accountApi<{ savedKeys: Provider[] }>(`/api/keys?provider=${provider}`, session.value.scope, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }),
-      })
-      session.value.savedKeys = result.savedKeys
-      keySettingsVersion++
-      apiKeys.value[provider] = ''
-    } catch (cause) {
-      settingsError.value = messageFor(cause)
-      return
-    } finally {
-      savingKey.value = false
-    }
-  } else {
-    apiKeys.value[provider] = key
-  }
-  keyInput.value = ''
-  selectProvider(provider)
-  error.value = ''
-  settings.value?.close()
-  focusComposer()
-}
-
-async function clearKey() {
-  if (savingKey.value) return
-  const provider = settingsProvider.value
-  if (session.value?.account && savedKeys.value.includes(provider)) {
-    savingKey.value = true
-    try {
-      const result = await accountApi<{ savedKeys: Provider[] }>(`/api/keys?provider=${provider}`, session.value.scope, { method: 'DELETE' })
-      session.value.savedKeys = result.savedKeys
-      keySettingsVersion++
-    } catch (cause) {
-      settingsError.value = messageFor(cause)
-      return
-    } finally {
-      savingKey.value = false
-    }
-  }
-  apiKeys.value[provider] = ''
-  keyInput.value = ''
-  settings.value?.close()
-  focusComposer()
 }
 
 function choosePrompt(prompt: string) {
@@ -414,9 +450,13 @@ async function sendMessage() {
   const prompt = draft.value.trim()
   const content = prompt || '請描述這張圖片。'
   const provider = generateImage.value ? imageProvider.value : activeProvider.value
-  const key = apiKeys.value[provider]
-  if (generateImage.value ? !hasKey(provider) : !hasAnyKey.value) return openSettings(provider)
   if (listError.value) return loadHistory()
+  if (generateImage.value ? !hasKey(provider) : !hasAnyKey.value) {
+    error.value = generateImage.value
+      ? `目前尚未開放 ${providers[provider].label} 圖片生成服務。`
+      : 'AI 服務尚未就緒，請聯絡管理員設定伺服器金鑰。'
+    return
+  }
 
   const model = generateImage.value ? imageModels[provider] : selectedModel.value
   if (!generateImage.value && !catalog.value[activeProvider.value].models.some(item => item.id === model)) {
@@ -438,7 +478,7 @@ async function sendMessage() {
   try {
     const chat = await scopedChatApi<ChatTurn>(id, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(turn),
     }, { view: 'turn' })
     const previous = current.value
@@ -451,6 +491,7 @@ async function sendMessage() {
     const summary = { id, title, model: savedModel, updatedAt }
     conversations.value = [summary, ...conversations.value.filter(item => item.id !== id)]
     retry = undefined
+    celebrateReply()
   } catch (cause) {
     if (!draft.value) draft.value = prompt
     if (photo && !draftImage.value) draftImage.value = photo
@@ -572,8 +613,13 @@ onMounted(() => {
   void loadHistory()
 })
 onUnmounted(() => {
+  disposed = true
+  stopEmbedPoll?.()
   window.removeEventListener('focus', checkSession)
   window.removeEventListener('pageshow', checkSession)
+  window.clearTimeout(brandPetTimer)
+  window.clearTimeout(replyMoodTimer)
+  window.clearTimeout(reactionTimer)
 })
 </script>
 
@@ -583,16 +629,18 @@ onUnmounted(() => {
     <div v-if="!session?.account && sidebarOpen" class="sidebar-overlay" aria-hidden="true" @click="hideSidebar"></div>
     <aside id="chat-sidebar" class="sidebar" :class="{ 'sidebar-open': sidebarOpen }">
       <div class="brand">
-        <MoruPortrait class="brand-mark" />
+        <button type="button" class="brand-mark-button" aria-label="摸摸 MORU" title="點我互動" @click="petBrandMoru">
+          <MoruPortrait class="brand-mark" :mood="brandPetted ? 'petted' : liveMood" />
+        </button>
         <div class="brand-copy"><strong>MORU<span>.</span></strong><span>AI 聊天工作空間</span></div>
         <button v-if="!session?.account" ref="sidebarDismiss" class="icon-button sidebar-dismiss" type="button" aria-label="關閉側欄"
           @click="hideSidebar"><X :size="21" aria-hidden="true" /></button>
       </div>
 
-      <button type="button" class="new-chat" :disabled="sending" @click="newChat">
+      <button type="button" class="new-chat" :disabled="sending || teamSending" @click="newChat">
         <Plus :size="19" aria-hidden="true" /> 新對話
       </button>
-      <button v-if="session?.account" type="button" class="teams-nav" :disabled="sending" @click="showTeams">
+      <button v-if="session?.account" type="button" class="teams-nav" :disabled="sending || teamSending" @click="showTeams">
         <Users :size="18" aria-hidden="true" /> {{ teamMode ? '切換為個人' : '切換為團隊' }}
       </button>
 
@@ -628,9 +676,9 @@ onUnmounted(() => {
             <strong :title="session.account.name">{{ session.account.name }}</strong>
             <small :title="session.account.email ?? undefined">{{ session.account.email ?? (session.account.provider === 'chatgpt' ? 'ChatGPT 帳號' : 'Google 帳號') }}</small>
           </span>
-          <form action="/api/auth/logout" method="post">
+          <form action="/api/auth/logout" method="post" @submit="handleLogout">
             <input type="hidden" name="scope" :value="session.scope" />
-            <button class="icon-button" type="submit" aria-label="登出" title="登出" :disabled="sending"><LogOut :size="17" aria-hidden="true" /></button>
+            <button class="icon-button" type="submit" aria-label="登出" title="登出" :disabled="sending || teamSending || loggingOut"><LogOut :size="17" aria-hidden="true" /></button>
           </form>
         </div>
         <div v-else class="guest-section">
@@ -640,13 +688,17 @@ onUnmounted(() => {
             <img :src="googleMark" alt="" width="18" height="18" />
             {{ googleAuthorizing ? '等待 Google 授權…' : '使用 Google 登入' }}
           </a>
+          <a v-else-if="session?.googleEnabled && embedded" href="/api/auth/google" target="_blank" rel="noopener noreferrer" class="sign-in-link">
+            <img :src="googleMark" alt="" width="18" height="18" /> 在新分頁使用 Google 登入
+          </a>
           <a v-else-if="session?.googleEnabled && !embedded" href="/api/auth/google" class="sign-in-link">
             <img :src="googleMark" alt="" width="18" height="18" /> 使用 Google 登入
           </a>
           <button v-else-if="session && !session.localTestEnabled" class="sign-in-link" type="button" disabled :aria-describedby="session.googleEnabled ? undefined : 'google-login-status'">
             <img :src="googleMark" alt="" width="18" height="18" /> 使用 Google 登入
           </button>
-          <a v-if="session?.chatGPTEnabled" href="/api/auth/openai" class="sign-in-link" data-oai-siwc-button>
+          <a v-if="session?.chatGPTEnabled" href="/api/auth/openai" :target="embedded ? '_blank' : undefined"
+            :rel="embedded ? 'noopener noreferrer' : undefined" class="sign-in-link" data-oai-siwc-button>
             <img :src="chatGPTMark" alt="" width="18" height="18" /> 使用 ChatGPT 登入
           </a>
           <form v-if="session?.localTestEnabled" action="/api/auth/local-test" method="post" class="local-test-login">
@@ -660,10 +712,6 @@ onUnmounted(() => {
           <p v-if="session && !session.googleEnabled && !session.localTestEnabled" id="google-login-status">此網址尚未設定 Google 登入。</p>
           <p v-else-if="session">訪客紀錄只能從這個瀏覽器查看</p>
         </div>
-        <button class="settings-link" type="button" :disabled="sending || pageLoading" @click="openSettings()">
-          <span class="settings-icon"><KeyRound :size="17" aria-hidden="true" /></span>
-          <span><strong>API Key 設定</strong><small>{{ providers[activeProvider].label }}{{ hasActiveKey ? ' · 已設定' : ' · 未設定' }}</small></span>
-        </button>
       </div>
     </aside>
 
@@ -682,11 +730,26 @@ onUnmounted(() => {
           <span :title="teamMode && session?.account ? undefined : current?.title">{{ teamMode && session?.account ? '團隊工作區' : current?.title ?? '新對話' }}</span>
         </div>
         <div class="topbar-actions">
-          <button class="key-status" :class="{ connected: hasActiveKey }" type="button" :disabled="sending || pageLoading"
-            :title="providers[activeProvider].label" :aria-label="hasActiveKey ? 'API Key 已設定' : 'API Key 未設定'" @click="openSettings()">
+          <a v-if="session && !session.account && session.googleEnabled && embedded && googleEmbedAttempt"
+            :href="googleEmbedAttempt.url" target="_blank" rel="noopener noreferrer" class="topbar-google-btn"
+            aria-label="使用 Google 登入" title="使用 Google 登入"
+            :aria-disabled="googleAuthorizing" @click="signInFromEmbed">
+            <img :src="googleMark" alt="" width="15" height="15" />
+            <span>{{ googleAuthorizing ? '授權中…' : 'Google 登入' }}</span>
+          </a>
+          <a v-else-if="session && !session.account && session.googleEnabled"
+            href="/api/auth/google" :target="embedded ? '_blank' : undefined"
+            :rel="embedded ? 'noopener noreferrer' : undefined" class="topbar-google-btn"
+            aria-label="使用 Google 登入" title="使用 Google 登入">
+            <img :src="googleMark" alt="" width="15" height="15" />
+            <span>Google 登入</span>
+          </a>
+          <span class="key-status" :class="{ connected: hasActiveKey }" role="status"
+            :title="hasActiveKey ? providers[activeProvider].label : 'AI 服務尚未就緒'"
+            :aria-label="hasActiveKey ? 'AI 已就緒' : 'AI 服務未就緒'">
             <span class="status-dot" aria-hidden="true"></span>
-            <span class="key-status-text">{{ hasActiveKey ? 'API Key 已設定' : 'API Key 未設定' }}</span>
-          </button>
+            <span class="key-status-text">{{ hasActiveKey ? 'AI 已就緒' : 'AI 服務未就緒' }}</span>
+          </span>
           <button type="button" class="icon-button theme-toggle" :aria-label="themeButtonLabel" :title="themeButtonLabel" @click="toggleTheme">
             <Sun v-if="darkTheme" :size="18" aria-hidden="true" />
             <Moon v-else :size="18" aria-hidden="true" />
@@ -698,12 +761,16 @@ onUnmounted(() => {
       </header>
 
       <TeamWorkspace v-if="teamMode && session?.account" v-model:model="selectedModel" v-model:team-source="teamSource" :scope="session.scope"
-        :api-keys="apiKeys" :catalog="catalog" :provider="activeProvider" :configured-providers="configuredProviders"
-        @settings="openSettings" @refresh-models="refreshModels" @model-unavailable="removeUnavailableGeminiModel" />
+        :catalog="catalog" :provider="activeProvider" :configured-providers="configuredProviders"
+        @refresh-models="refreshModels" @model-unavailable="removeUnavailableGeminiModel"
+        @sending-change="teamSending = $event" @replied="celebrateReply" />
       <template v-else>
       <div ref="scrollArea" class="scroll-area" :class="{ 'welcome-scroll': isWelcome }">
         <section v-if="isWelcome" class="welcome" aria-labelledby="welcome-title">
-          <MoruPortrait class="welcome-moru" alt="MORU 的手繪角色正面" />
+          <MoruCompanion mode="hero" :listening="draft.trim().length > 0" :thinking="sending && !pendingGeneration"
+            :generating="sending && pendingGeneration" :replied="justReplied" :has-error="Boolean(error)"
+            :has-ai-ready="hasAnyKey" :user-name="session?.account?.name"
+            @prompt="choosePrompt" @react="onCompanionReact" />
           <h1 id="welcome-title">今天想<span>聊些什麼？</span></h1>
           <p>和 MORU 一起發想、寫作、解題，或探索新的想法。</p>
           <div class="suggestions" aria-label="對話靈感">
@@ -715,34 +782,40 @@ onUnmounted(() => {
           </div>
         </section>
         <div v-else-if="pageLoading" class="loading-page" role="status"><LoaderCircle class="spin" :size="23" /> 正在載入對話…</div>
-        <section v-else class="messages" aria-label="聊天訊息" aria-live="polite">
-          <button v-if="current && current.before !== null" type="button" class="plain-button" :disabled="olderLoading || sending" @click="loadOlder">
-            {{ olderLoading ? '正在載入…' : '載入較早訊息' }}
-          </button>
-          <article v-for="item in current?.messages ?? []" :key="item.id" class="message" :class="`message-${item.role}`">
-            <MoruPortrait v-if="item.role === 'assistant'" class="message-avatar" />
-            <div class="message-body">
-              <div v-if="item.role === 'assistant'" class="message-name">MORU</div>
-              <ChatMarkdown v-if="item.role === 'assistant'" :content="item.content" />
-              <div v-else class="user-bubble">{{ item.content }}</div>
-              <ChatPicture v-if="item.image" :image="item.image" :alt="item.role === 'assistant' ? 'MORU 生成的圖片' : '上傳的圖片'" />
-              <button v-if="item.role === 'assistant'" class="icon-button copy-button" type="button"
-                :aria-label="copied === item.id ? '已複製' : '複製回覆'" @click="copyMessage(item.id, item.content)">
-                <Check v-if="copied === item.id" :size="16" aria-hidden="true" /><Copy v-else :size="16" aria-hidden="true" />
-              </button>
-            </div>
-          </article>
-          <template v-if="pendingMessage">
-            <article class="message message-user"><div class="message-body">
-              <div class="user-bubble">{{ pendingMessage }}</div>
-              <ChatPicture v-if="pendingImage" :preview="pendingImage" alt="上傳的圖片" />
-            </div></article>
-            <article class="message message-assistant">
-              <MoruPortrait class="message-avatar" />
-              <div class="message-body"><div class="message-name">MORU</div><div class="thinking"><LoaderCircle class="spin" :size="16" /> {{ pendingGeneration ? '正在生成圖片…' : '正在思考…' }}</div></div>
+        <template v-else>
+          <MoruCompanion mode="dock" :listening="draft.trim().length > 0" :thinking="sending && !pendingGeneration"
+            :generating="sending && pendingGeneration" :replied="justReplied" :has-error="Boolean(error)"
+            :has-ai-ready="hasAnyKey" :user-name="session?.account?.name" @react="onCompanionReact" />
+          <section class="messages" aria-label="聊天訊息" aria-live="polite">
+            <button v-if="current && current.before !== null" type="button" class="plain-button" :disabled="olderLoading || sending" @click="loadOlder">
+              {{ olderLoading ? '正在載入…' : '載入較早訊息' }}
+            </button>
+            <article v-for="(item, index) in current?.messages ?? []" :key="item.id" class="message" :class="`message-${item.role}`">
+              <MoruPortrait v-if="item.role === 'assistant'" class="message-avatar"
+                :mood="justReplied && index === (current?.messages.length ?? 0) - 1 ? 'happy' : undefined" />
+              <div class="message-body">
+                <div v-if="item.role === 'assistant'" class="message-name">MORU</div>
+                <ChatMarkdown v-if="item.role === 'assistant'" :content="item.content" />
+                <div v-else class="user-bubble">{{ item.content }}</div>
+                <ChatPicture v-if="item.image" :image="item.image" :alt="item.role === 'assistant' ? 'MORU 生成的圖片' : '上傳的圖片'" />
+                <button v-if="item.role === 'assistant'" class="icon-button copy-button" type="button"
+                  :aria-label="copied === item.id ? '已複製' : '複製回覆'" @click="copyMessage(item.id, item.content)">
+                  <Check v-if="copied === item.id" :size="16" aria-hidden="true" /><Copy v-else :size="16" aria-hidden="true" />
+                </button>
+              </div>
             </article>
-          </template>
-        </section>
+            <template v-if="pendingMessage">
+              <article class="message message-user"><div class="message-body">
+                <div class="user-bubble">{{ pendingMessage }}</div>
+                <ChatPicture v-if="pendingImage" :preview="pendingImage" alt="上傳的圖片" />
+              </div></article>
+              <article class="message message-assistant">
+                <MoruPortrait class="message-avatar" :mood="pendingGeneration ? 'generating' : 'thinking'" />
+                <div class="message-body"><div class="message-name">MORU</div><div class="thinking"><LoaderCircle class="spin" :size="16" /> {{ pendingGeneration ? '正在生成圖片…' : '正在思考…' }}</div></div>
+              </article>
+            </template>
+          </section>
+        </template>
       </div>
 
       <footer class="composer-area">
@@ -782,45 +855,8 @@ onUnmounted(() => {
     </main>
   </div>
 
-  <GeneralSettings ref="generalSettings" v-model="preferences" :scope="session?.account ? session.scope : undefined" :api-keys-disabled="sending || pageLoading"
-    @api-keys="openSettings()" @unlinked="teamFlowUnlinked" />
-
-  <dialog ref="settings" class="dialog" aria-labelledby="settings-title" @cancel.prevent="!savingKey && settings?.close()">
-    <form class="dialog-content" @submit.prevent="saveKey">
-      <div class="dialog-heading">
-        <span class="dialog-icon"><KeyRound :size="21" aria-hidden="true" /></span>
-        <button class="icon-button" type="button" aria-label="關閉設定" :disabled="savingKey" @click="settings?.close()"><X :size="21" /></button>
-      </div>
-      <h2 id="settings-title">設定 API Key</h2>
-      <p v-if="canSaveKey">金鑰會加密儲存到你的帳號，可在其他裝置登入後使用。</p>
-      <p v-else-if="session?.account">網站尚未設定金鑰加密，目前只能在這個頁面暫時使用。</p>
-      <p v-else>訪客金鑰只在這個頁面使用。登入可在支援的網站上儲存金鑰。</p>
-      <label class="field-label" for="key-provider">API 提供者</label>
-      <div class="provider-field">
-        <select id="key-provider" v-model="settingsProvider" :disabled="savingKey" @change="loadKeyField">
-          <option v-for="(provider, id) in providers" :key="id" :value="id">{{ provider.label }}</option>
-        </select>
-        <ChevronDown :size="15" aria-hidden="true" />
-      </div>
-      <label class="field-label" for="api-key">{{ settingsProviderInfo.label }} API Key</label>
-      <div class="key-field">
-        <input id="api-key" v-model="keyInput" :type="visibleKey ? 'text' : 'password'"
-          :placeholder="savedKeys.includes(settingsProvider) ? '已儲存，輸入新金鑰可更新' : settingsProviderInfo.keyPlaceholder"
-          maxlength="512" autocomplete="off" spellcheck="false" autofocus :disabled="savingKey" @input="settingsError = ''" />
-        <button class="icon-button" type="button" :aria-label="visibleKey ? '隱藏金鑰' : '顯示金鑰'" @click="visibleKey = !visibleKey">
-          <EyeOff v-if="visibleKey" :size="18" /><Eye v-else :size="18" />
-        </button>
-      </div>
-      <p v-if="settingsError" class="dialog-error" role="alert">{{ settingsError }}</p>
-      <div class="key-note"><LockKeyhole :size="15" /> 團隊成員無法使用或讀取你的金鑰。</div>
-      <a class="get-key" :href="settingsProviderInfo.keyLink" target="_blank" rel="noopener noreferrer">{{ settingsProviderInfo.keyLinkLabel }}</a>
-      <div class="dialog-actions">
-        <button v-if="hasKey(settingsProvider)" class="plain-button" type="button" :disabled="savingKey" @click="clearKey">清除金鑰</button>
-        <button v-else class="plain-button" type="button" :disabled="savingKey" @click="settings?.close()">取消</button>
-        <button class="primary-button" type="submit" :disabled="savingKey">{{ savingKey ? '處理中…' : canSaveKey ? '儲存到帳號' : '套用金鑰' }}</button>
-      </div>
-    </form>
-  </dialog>
+  <GeneralSettings ref="generalSettings" v-model="preferences" :scope="session?.account ? session.scope : undefined"
+    @unlinked="teamFlowUnlinked" />
 
   <dialog ref="deleteDialog" class="dialog" aria-labelledby="delete-title" @cancel.prevent="!deleting && deleteDialog?.close()">
     <form class="dialog-content" @submit.prevent="deleteChat">

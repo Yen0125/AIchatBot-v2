@@ -8,7 +8,7 @@ import { askOpenAI } from './openai.js'
 import { generateChatImage, imageMetadata, prepareImage, readUploadedImage, writeImage } from './images.js'
 import { HttpError } from './provider.js'
 import { isForeignRequest, readSession } from './session.js'
-import { keyVaultEnabled, parseProviders, providersQuery, resolveProviderKey, savedProviders } from './key-vault.js'
+import { keyVaultEnabled, parseProviders, providersQuery, resolveProviderKey, savedProviders, serverProviders } from './key-vault.js'
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
 
@@ -152,7 +152,7 @@ export async function handleChat(request: Request, getDatabase = cloudDatabase, 
       const vault = Boolean(account) && keyVaultEnabled()
       const info: ChatSession = {
         account, scope, googleEnabled: googleSignInEnabled(request), chatGPTEnabled: chatGPTSignInEnabled(request),
-        localTestEnabled, savedKeys: [], keyVaultEnabled: vault,
+        localTestEnabled, savedKeys: [], serverKeys: serverProviders(), keyVaultEnabled: vault,
       }
       if (url.searchParams.get('view') === 'session') {
         if (vault) info.savedKeys = await savedProviders(db, owner)

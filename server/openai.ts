@@ -29,14 +29,14 @@ export async function askOpenAI(key: string, model: Model, messages: Pick<Messag
 
   if (!response.ok) {
     if (response.status === 400 && image) throw new HttpError(422, 'OpenAI 無法處理這張圖片，請切換支援圖片的模型或更換圖片。')
-    if (response.status === 401) throw new HttpError(401, 'OpenAI API Key 無效或已撤銷，請更新設定。')
-    if (response.status === 403 || response.status === 404) throw new HttpError(403, '這把金鑰無法使用所選模型，請切換模型或檢查 OpenAI 專案權限。')
+    if (response.status === 401) throw new HttpError(401, 'OpenAI 服務金鑰無效或已撤銷，請聯絡管理員檢查設定。')
+    if (response.status === 403 || response.status === 404) throw new HttpError(403, '目前的 OpenAI 服務無法使用所選模型，請切換模型或聯絡管理員。')
     if (response.status === 429) throw new HttpError(429, 'OpenAI 用量或請求頻率已達上限，請檢查帳戶額度或稍後再試。')
     throw new HttpError(502, 'OpenAI 暫時無法處理這則訊息，請稍後再試。')
   }
 
-  const result: Output = await response.json()
-  const answer = result.output?.filter(item => item.type === 'message')
+  const result: Output | null = await response.json().catch(() => null)
+  const answer = result?.output?.filter(item => item.type === 'message')
     .flatMap(item => item.content ?? [])
     .map(part => part.type === 'output_text' ? part.text : part.refusal)
     .filter(Boolean).join('\n').trim()

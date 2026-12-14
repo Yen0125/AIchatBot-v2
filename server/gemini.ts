@@ -33,13 +33,13 @@ export async function askGemini(key: string, model: Model, messages: Pick<Messag
     if (response.status === 400) {
       const payload: { error?: { details?: { reason?: string }[] } } | null = await response.json().catch(() => null)
       if (payload?.error?.details?.some(detail => detail.reason === 'API_KEY_INVALID')) {
-        throw new HttpError(401, 'Gemini API Key 無效，請更新設定。')
+        throw new HttpError(401, 'Gemini 服務金鑰無效，請聯絡管理員檢查設定。')
       }
       if (image) throw new HttpError(422, 'Gemini 無法處理這張圖片，請切換支援圖片的模型或更換圖片。')
-      throw new HttpError(400, 'Gemini 無法接受這個請求，請檢查金鑰和專案設定後再試。')
+      throw new HttpError(400, 'Gemini 無法接受這個請求，請稍後再試或聯絡管理員。')
     }
-    if (response.status === 401) throw new HttpError(401, 'Gemini API Key 無效或已撤銷，請更新設定。')
-    if (response.status === 403) throw new HttpError(403, 'Gemini 拒絕存取，請確認 Google AI Studio 專案及 API Key 的權限。')
+    if (response.status === 401) throw new HttpError(401, 'Gemini 服務金鑰無效或已撤銷，請聯絡管理員檢查設定。')
+    if (response.status === 403) throw new HttpError(403, 'Gemini 拒絕存取，請聯絡管理員確認 Google AI Studio 專案權限。')
     if (response.status === 404) throw new HttpError(404, '此 Gemini 模型目前無法在你的專案使用。已從這次的模型清單隱藏，請選擇其他模型。', modelUnavailableCode)
     if (response.status === 429) throw new HttpError(429, 'Gemini 用量或請求頻率已達上限，請檢查專案額度或稍後再試。')
     throw new HttpError(502, 'Gemini 暫時無法處理這則訊息，請稍後再試。')

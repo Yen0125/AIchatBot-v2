@@ -23,7 +23,7 @@ async function listModels(provider: Provider, key: string) {
     const response = await fetch(url, { headers, signal, redirect: 'error', cache: 'no-store' })
       .catch(() => { throw new HttpError(504, `無法連線到 ${label} 讀取模型清單，請稍後重試。`) })
     if (response.status === 400 || response.status === 401 || response.status === 403) {
-      throw new HttpError(403, `無法讀取 ${label} 模型清單，請確認 API Key 與專案權限。`)
+      throw new HttpError(403, `無法讀取 ${label} 模型清單，請聯絡管理員確認伺服器 API 設定與專案權限。`)
     }
     if (response.status === 429) throw new HttpError(429, `${label} 的請求頻率已達上限，請稍後重試。`)
     const data = response.ok ? await response.json().catch(() => null) : null

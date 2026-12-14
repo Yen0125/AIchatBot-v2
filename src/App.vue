@@ -444,6 +444,19 @@ function choosePrompt(prompt: string) {
   focusComposer()
 }
 
+function handleOpenUIAction(prompt: string) {
+  const trimmed = prompt.trim()
+  if (!trimmed) return
+  draft.value = trimmed
+  generateImage.value = false
+  error.value = ''
+  if (!sending.value && !pageLoading.value && !listLoading.value && hasAnyKey.value) {
+    void sendMessage()
+  } else {
+    focusComposer()
+  }
+}
+
 async function sendMessage() {
   if (!canSendDraft.value || sending.value || pageLoading.value || listLoading.value) return
   const photo = draftImage.value || undefined
@@ -795,7 +808,7 @@ onUnmounted(() => {
                 :mood="justReplied && index === (current?.messages.length ?? 0) - 1 ? 'happy' : undefined" />
               <div class="message-body">
                 <div v-if="item.role === 'assistant'" class="message-name">MORU</div>
-                <ChatMarkdown v-if="item.role === 'assistant'" :content="item.content" />
+                <ChatMarkdown v-if="item.role === 'assistant'" :content="item.content" @action="handleOpenUIAction" />
                 <div v-else class="user-bubble">{{ item.content }}</div>
                 <ChatPicture v-if="item.image" :image="item.image" :alt="item.role === 'assistant' ? 'MORU 生成的圖片' : '上傳的圖片'" />
                 <button v-if="item.role === 'assistant'" class="icon-button copy-button" type="button"

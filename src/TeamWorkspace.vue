@@ -551,6 +551,19 @@ async function copyInvite() {
   }
 }
 
+function handleOpenUIAction(prompt: string) {
+  const trimmed = prompt.trim()
+  if (!trimmed || channel.value !== 'ai') return
+  drafts.value.ai = trimmed
+  generateImage.value = false
+  sendErrors.value.ai = ''
+  if (!busy.value.ai && selectedConversation.value && props.configuredProviders.length) {
+    void send()
+  } else {
+    void nextTick(() => textarea.value?.focus())
+  }
+}
+
 async function send() {
   const lane = channel.value
   if (!canSendDraft.value || !selectedConversation.value || busy.value[lane]) return
@@ -882,7 +895,7 @@ onUnmounted(() => {
                 :mood="turn.status === 'pending' ? (Object.values(imageModels).some(id => id === turn.model) ? 'generating' : 'thinking') : undefined" />
               <div class="message-body">
                 <div class="message-name">MORU <small>{{ turn.model }}</small></div>
-                <ChatMarkdown v-if="turn.answer" :content="turn.answer" />
+                <ChatMarkdown v-if="turn.answer" :content="turn.answer" @action="handleOpenUIAction" />
                 <span v-else-if="turn.status === 'failed'" class="team-error">AI 未能回覆這則提問。</span>
                 <span v-else class="thinking">{{ Object.values(imageModels).some(id => id === turn.model) ? '正在生成圖片…' : 'AI 正在回覆…' }}</span>
                 <ChatPicture v-if="turn.answerImage" :image="turn.answerImage" alt="MORU 生成的圖片" />

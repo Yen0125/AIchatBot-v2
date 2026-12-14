@@ -1,0 +1,15 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "rewrites": [
+    { "source": "/api/teamflow/callback", "destination": "/api/teamflow/status?teamflow_callback=1" }
+  ],
+  "functions": {
+    "api/chat.ts": { "maxDuration": 60 },
+    "api/models.ts": { "maxDuration": 15 },
+    "api/teams.ts": { "maxDuration": 60 },
+    "api/team-events.ts": { "maxDuration": 30 }
+  }
+}

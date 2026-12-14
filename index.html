@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#ffffff" />
+    <style>html[data-theme="dark"] { --canvas: #171420; background: var(--canvas); color-scheme: dark; }</style>
+    <script>
+      try {
+        if (localStorage.getItem('moru-theme') === 'dark') {
+          const root = document.documentElement
+          root.dataset.theme = 'dark'
+          document.querySelector('meta[name="theme-color"]').content = getComputedStyle(root).getPropertyValue('--canvas').trim()
+        }
+      } catch {
+        // Storage can be blocked in embedded or private browsing contexts.
+      }
+    </script>
+    <link rel="icon" type="image/svg+xml" href="/moru.svg" />
+    <meta name="description" content="MORU 是你的 AI 對話工作空間。使用自己的 OpenAI 或 Google Gemini API Key 開始聊天。" />
+    <title>MORU — AI 聊天工作空間</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
